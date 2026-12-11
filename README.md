@@ -48,6 +48,77 @@ Keep port 80 LAN-only: the dashboard serves `/tr069/rpc.log`, `/tr069/config.jso
    - TR-069 VLAN ID, CPE MAC address on that VLAN, and the management subnet covering the ACS and management DNS servers.
    - ACS URL, ACS username/password, connection-request username/password/port/path, periodic inform interval.
    - `DeviceId` fields (`Manufacturer`, `OUI`, `ProductClass`, `SerialNumber`, `HardwareVersion`, `SoftwareVersion`) and `CWMP_WANS` numbering.
+   
+   See [Getting the TR-069 values](#getting-the-tr-069-values).
+
+## Getting the TR-069 values
+
+`install.rsc` needs the stock ONT's own TR-069 settings, so the ACS sees the device it provisioned. They include the ACS and connection-request passwords and the ONT's GPON serial: keep them out of anything you publish, and add the two passwords over SSH only.
+
+### Skyworth GN630V on its stock firmware
+
+The stock firmware has no shell. [marfillaster/gn630v-stock-mod](https://github.com/marfillaster/gn630v-stock-mod) adds SSH to it, and with that, [scripts/gn630v-tr069-values.sh](scripts/gn630v-tr069-values.sh) reads every value from the ONT's live configuration with the stock `tcapi` tool and prints the `install.rsc` lines, plus the two password commands:
+
+```sh
+ssh admin@<ONT LAN address> sh -s < scripts/gn630v-tr069-values.sh
+```
+
+On the tested unit it prints:
+
+```text
+# install.rsc values from GN630V V1.0.0.1 (keep private)
+:local tr069VlanId    100
+:local tr069Mac       "<MAC of the TR-069 WAN interface>"
+:local acsUrl         "<ACS URL>"
+:local acsUser        "<ACS username>"
+:local connreqUser    "<connection-request username>"
+:local connreqPort    "7547"
+:local connreqPath    "/tr69"
+:local periodicSec    "3600"
+:local manufacturer   "SKYWORTH"
+:local oui            "001A9A"
+:local productClass   "GN630V"
+:local serialNumber   "<GPON serial>"
+:local hwVersion      "V1.0"
+:local swVersion      "V1.0.0.1"
+:local wansSpec       "1.1:TR069:R:100:1,2.1:INTERNET:R:10:2,2.2:INTERNET:B:10:3"
+# acsSubnet: see the README (the DNS servers of the TR-069 VLAN lease)
+# Passwords, for /container envs over SSH:
+/container envs add list=cwmp-envs key=CWMP_ACS_PASSWORD value="<ACS password>"
+/container envs add list=cwmp-envs key=CWMP_CONNREQ_PASSWORD value="<connection-request password>"
+```
+
+Where each value comes from, for reading them by hand (`/userfs/bin/tcapi get <node> <attribute>`):
+
+| `install.rsc` / env | `tcapi` node and attribute |
+|---|---|
+| `acsUrl`, `acsUser`, `CWMP_ACS_PASSWORD` | `Cwmp_Entry` `acsUrl`, `acsUserName`, `acsPassword` |
+| `connreqUser`, `CWMP_CONNREQ_PASSWORD`, `connreqPort`, `connreqPath` | `Cwmp_Entry` `conReqUserName`, `conReqPassword`, `conReqPort`, `conReqPath` |
+| `periodicSec` | `Cwmp_Entry` `periodInterval` (`periodActive` is on/off) |
+| `oui`, `productClass`, `serialNumber` | `DeviceInfo_devParaDynamic` `ManufacturerOUI`, `ProductClass`, `SerialNum` |
+| `manufacturer`, `hwVersion`, `swVersion` | `DeviceInfo_devParaStatic` `Manufacturer`, `CustomerHWVersion`, `CustomerSWVersion` |
+| `wansSpec`, `tr069VlanId` | each active `Wan_PVC<p>_Entry<e>`: `tr69_wanidx`.`tr69_entryidx`:`ServiceList`:first letter of `WanMode`:`VLANID`:`IFIdx`; the TR-069 VLAN is the `VLANID` of the entry whose `ServiceList` is `TR069` |
+| `tr069Mac` | `HWaddr` of that entry's interface, `nas<p>_<e>` (`ifconfig`) |
+
+`wansSpec` must list every active WAN connection as the stock firmware numbers them, bridged ones included: the ACS knows the ONT by that numbering.
+
+### Skyworth GN630V running AlphaWRT
+
+The stock settings stay in flash. The `romfile` partition is the stock configuration as gzip XML (`gunzip < /dev/mtd<N>ro`, with `<N>` from `/proc/mtd`), with the same attribute names: `<Cwmp><Entry>` for the ACS, connection request and periodic inform, `<GPON><ONU>` for the serial, and `<Wan>` for the WAN connections. The OUI and ProductClass are in the production-line block of the `reservearea` partition, and the software version is the stock bank's firmware header.
+
+### Other ONTs
+
+Look for the same TR-098 settings in the ONT's configuration or romfile export: the ACS URL and credentials, the connection-request settings, the TR-069 WAN connection and its VLAN, and the `DeviceId` fields the ONT informs with. Names vary by vendor.
+
+### `acsSubnet`
+
+The ACS hostname usually resolves only through the TR-069 VLAN's own DNS servers, to an address on the ISP's management network. After the first import, the lease on the TR-069 VLAN shows those DNS servers:
+
+```routeros
+/ip dhcp-client print detail where name=tr069-client
+```
+
+Set `acsSubnet` to the subnet `primary-dns` and `secondary-dns` are in, and import `install.rsc` again (it is idempotent). Once the container runs, the dashboard's Status table shows the ACS address it resolved. If that address is outside `acsSubnet`, widen it.
 
 ## Build
 
