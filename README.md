@@ -276,7 +276,7 @@ RouterOS does not allow changing the image of an existing container, so an upgra
 
 ```routeros
 /container stop [find name=odi-gpon-cwmp]
-:delay 5s
+# wait until it shows as stopped (S) in /container print; remove fails while it is still stopping
 /container remove [find name=odi-gpon-cwmp]
 /container add remote-image=docker.io/marfillaster/odi-gpon-cwmp:v2 interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir=/usb1-part2/odi-gpon-cwmp hostname=cwmp dns=192.168.88.1 logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
 ```

@@ -4,12 +4,15 @@
 
 :local c [/container find name=odi-gpon-cwmp]
 :if ([:len $c] > 0) do={
-  :if ([/container get $c running]) do={
-    /container stop $c
-    :local n 0
-    :while ([/container get $c running] && $n < 30) do={ :delay 1s; :set n ($n + 1) }
+  :do { /container stop $c } on-error={}
+  # "running" turns false while the container is still stopping, and remove
+  # fails until it has stopped: retry the remove for up to 30 s.
+  :local removed false
+  :local n 0
+  :while (!$removed && $n < 30) do={
+    :do { /container remove $c; :set removed true } on-error={ :delay 1s; :set n ($n + 1) }
   }
-  /container remove $c
+  :if (!$removed) do={ :error "odi-gpon-cwmp did not stop within 30 s; remove it by hand and run this again" }
 }
 /system scheduler remove [find name=cwmp-state]
 /system script remove [find name=cwmp-state]
