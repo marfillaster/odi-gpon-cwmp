@@ -114,8 +114,19 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 OUT_TAR="$OUT_DIR/${IMAGE_REPO}-${TAG}.tar"
 IMAGE_REF="${IMAGE_REPO}:${TAG}"
 
-echo "==> Building container image $IMAGE_REF ($RUNTIME)"
-"$RUNTIME" build --platform linux/arm64 -f Containerfile -t "$IMAGE_REF" .
+# Provenance for the image labels
+REVISION="$(git -C "$REPO_DIR" describe --always --dirty 2>/dev/null || echo unknown)"
+if [ -n "$GPON_TELEMETRY_DIR" ]; then
+  GT_REVISION="$(git -C "$GPON_TELEMETRY_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+else
+  GT_REVISION="$(git ls-remote "$GPON_TELEMETRY_REPO" "refs/heads/$GPON_TELEMETRY_REF" "refs/tags/$GPON_TELEMETRY_REF" 2>/dev/null | head -n 1 | cut -f1)"
+  GT_REVISION="${GT_REVISION:-unknown}"
+fi
+
+echo "==> Building container image $IMAGE_REF ($RUNTIME; $REVISION, gpon-telemetry ${GT_REVISION:0:12})"
+"$RUNTIME" build --platform linux/arm64 -f Containerfile -t "$IMAGE_REF" \
+  --build-arg "VERSION=$TAG" --build-arg "REVISION=$REVISION" \
+  --build-arg "GPON_TELEMETRY_REVISION=$GT_REVISION" .
 
 echo "==> Exporting RouterOS tar: $OUT_TAR"
 case "$RUNTIME" in

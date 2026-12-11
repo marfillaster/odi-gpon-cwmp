@@ -16,10 +16,14 @@
 #   - Your LAN bridge is $lanBridge (e.g. bridge) and the container's static IP
 #     ($containerCidr) is outside the LAN DHCP pool.
 #   - External/USB storage is mounted at $storageRoot (e.g. usb1-part2) and the
-#     built tar is uploaded to "$storageRoot/$tarFile".
+#     container's root dir and data live there.
+#   - The image comes from Docker Hub ($remoteImage): the router must resolve
+#     and reach registry-1.docker.io. Or set $remoteImage to "" and upload a tar
+#     you built to "$storageRoot/$tarFile".
 
 # ---- User configuration (edit these) -----------------------------------------
 :local storageRoot    "usb1-part2"
+:local remoteImage    "docker.io/marfillaster/odi-gpon-cwmp:v1"
 :local tarFile        "odi-gpon-cwmp-v1.tar"
 :local lanBridge      "bridge"
 :local containerCidr  "192.168.88.5/24"
@@ -205,8 +209,13 @@
 # 7. Create the container if it does not exist (start it only after adding the
 #    two password envs)
 :if ([:len [/container find name=odi-gpon-cwmp]] = 0) do={
-  /container add file="$storageRoot/$tarFile" interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir="/$storageRoot/odi-gpon-cwmp" hostname=cwmp dns=$dnsServer logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
-  :put "odi-gpon-cwmp: container added; it extracts in the background"
+  :if ([:len $remoteImage] > 0) do={
+    /container add remote-image=$remoteImage interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir="/$storageRoot/odi-gpon-cwmp" hostname=cwmp dns=$dnsServer logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
+    :put "odi-gpon-cwmp: container added from $remoteImage; it downloads and extracts in the background"
+  } else={
+    /container add file="$storageRoot/$tarFile" interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir="/$storageRoot/odi-gpon-cwmp" hostname=cwmp dns=$dnsServer logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
+    :put "odi-gpon-cwmp: container added from $storageRoot/$tarFile; it extracts in the background"
+  }
 } else={
   :put "odi-gpon-cwmp: container already exists, left unchanged (restart it to apply env changes)"
 }
