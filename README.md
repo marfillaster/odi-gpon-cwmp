@@ -138,9 +138,23 @@ The ACS hostname usually resolves only through the TR-069 VLAN's own DNS servers
 
 Set `acsSubnet` to the subnet `primary-dns` and `secondary-dns` are in, and import `install.rsc` again (it is idempotent). Once the container runs, the dashboard's Status table shows the ACS address it resolved. If that address is outside `acsSubnet`, widen it.
 
-## Build
+## Image
 
-Requires `docker`, `podman`, or macOS Apple `container` (auto-detected).
+`docker.io/marfillaster/odi-gpon-cwmp:v1` (linux/arm64) is published on [Docker Hub](https://hub.docker.com/r/marfillaster/odi-gpon-cwmp), and `install.rsc` pulls it by default. Tags are fixed versions (`v1`, `v2`, …): there is no moving `latest`, so a router that reboots unattended keeps running the image you installed.
+
+The image contains:
+
+- the OpenWrt `25.12.6` `armsr-armv8` root filesystem (`docker.io/openwrt/rootfs:armsr-armv8-v25.12.6`, layer `sha256:62acdff424db886448b48b68e40b7f68cc21e816a736049bfcc67aa27b607a7a`) with the OpenWrt packages `ucode`, `curl` and `uhttpd`. These are under their own licences, mostly GPL-2.0; their sources are published by the [OpenWrt project](https://openwrt.org/) for that release;
+- `gpontelemetry` from [marfillaster/gpon-telemetry](https://github.com/marfillaster/gpon-telemetry) (MIT);
+- this repository's `cwmpd`, `cwmpd-connreq`, entrypoint and dashboard (MIT).
+
+Its labels record where each part came from: `org.opencontainers.image.revision` (this repository's commit), `io.github.marfillaster.gpon-telemetry-revision`, `org.opencontainers.image.base.name` and `io.github.marfillaster.openwrt-rootfs-layer`. It holds no configuration: everything, including the passwords, comes from the router's `cwmp-envs`.
+
+Only arm64 RouterOS devices are covered (the OpenWrt base is `armsr-armv8`).
+
+## Build (optional)
+
+Build it yourself instead of pulling the published image. Requires `docker`, `podman`, or macOS Apple `container` (auto-detected).
 
 ```sh
 ./build.sh
@@ -161,7 +175,15 @@ Options:
 
 ## Install on RouterOS
 
-### 1. Upload the image tarball
+### 1. Let the router pull the image
+
+`install.rsc` adds the container from `docker.io/marfillaster/odi-gpon-cwmp:v1` (`remoteImage`). The router must resolve and reach `registry-1.docker.io`, and needs a registry and a download directory on external storage, if they are not set already:
+
+```routeros
+/container config set registry-url=https://registry-1.docker.io tmpdir=usb1-part2/tmp
+```
+
+To use an image you built instead, set `remoteImage` to `""` and upload the tarball:
 
 ```sh
 scp dist/odi-gpon-cwmp-v1.tar router:usb1-part2/odi-gpon-cwmp-v1.tar
@@ -250,16 +272,16 @@ If you previously ran [marfillaster/gpon-telemetry](https://github.com/marfillas
 
 ## Upgrading
 
-RouterOS does not allow changing `file=` on an existing container. Build and upload a new tag (e.g. `./build.sh --tag v2`), then replace the container while keeping `cwmp-envs` and `cwmp-mounts` intact:
+RouterOS does not allow changing the image of an existing container, so an upgrade replaces the container and keeps `cwmp-envs` and `cwmp-mounts` (and with them the GPON history on `/data`):
 
 ```routeros
 /container stop [find name=odi-gpon-cwmp]
 :delay 5s
 /container remove [find name=odi-gpon-cwmp]
-/container add file=usb1-part2/odi-gpon-cwmp-v2.tar interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir=/usb1-part2/odi-gpon-cwmp hostname=cwmp dns=192.168.88.1 logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
+/container add remote-image=docker.io/marfillaster/odi-gpon-cwmp:v2 interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir=/usb1-part2/odi-gpon-cwmp hostname=cwmp dns=192.168.88.1 logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
 ```
 
-Wait for extraction to finish, then `/container start [find name=odi-gpon-cwmp]`.
+For an image you built, upload its tarball and use `file=usb1-part2/odi-gpon-cwmp-v2.tar` instead of `remote-image=`. Set `remoteImage` (or `tarFile`) in your copy of `install.rsc` to match, so a later re-import keeps the same image. Wait for the download and extraction to finish, then `/container start [find name=odi-gpon-cwmp]`.
 
 ## Uninstall
 
