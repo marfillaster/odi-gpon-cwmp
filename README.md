@@ -4,6 +4,10 @@ Read-only TR-069 (CWMP) client and GPON telemetry dashboard in a small OpenWrt `
 
 When you replace an ISP ONT (such as a Skyworth GN630V) with a GPON SFP stick, the ISP's subscriber app stops receiving optical power, transceiver temperature, and connected-device counts because nothing informs the ISP's ACS over the TR-069 VLAN. This container restores that reporting without handing remote control back to the ISP, and folds GPON optical history graphs into the same LAN dashboard.
 
+## Dashboard
+
+![odi-gpon-cwmp dashboard: TR-069 status, configuration, ACS exchange log and GPON history (serial, addresses and LAN hosts redacted)](docs/dashboard-screenshot.png)
+
 ## What it does
 
 - **Read-only TR-098 CWMP client (`cwmpd` + `cwmpd-connreq`):**
