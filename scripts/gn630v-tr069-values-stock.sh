@@ -3,7 +3,7 @@
 # firmware with SSH added (https://github.com/marfillaster/gn630v-stock-mod).
 # It runs on the ONT and reads the live configuration with the stock tcapi tool:
 #
-#   ssh admin@<ONT LAN address> sh -s < scripts/gn630v-tr069-values.sh
+#   ssh admin@<ONT LAN address> sh -s < scripts/gn630v-tr069-values-stock.sh
 #
 # The output includes the ACS and connection-request passwords and the ONT's
 # GPON serial: keep it private, and paste the two passwords over SSH only.

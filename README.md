@@ -57,10 +57,12 @@ Keep port 80 LAN-only: the dashboard serves `/tr069/rpc.log`, `/tr069/config.jso
 
 ### Skyworth GN630V on its stock firmware
 
-The stock firmware has no shell. [marfillaster/gn630v-stock-mod](https://github.com/marfillaster/gn630v-stock-mod) adds SSH to it, and with that, [scripts/gn630v-tr069-values.sh](scripts/gn630v-tr069-values.sh) reads every value from the ONT's live configuration with the stock `tcapi` tool and prints the `install.rsc` lines, plus the two password commands:
+There is one script for each firmware the GN630V can run. Both print the same `install.rsc` lines, plus the two password commands.
+
+The stock firmware has no shell. [marfillaster/gn630v-stock-mod](https://github.com/marfillaster/gn630v-stock-mod) adds SSH to it, and with that, [scripts/gn630v-tr069-values-stock.sh](scripts/gn630v-tr069-values-stock.sh) reads every value from the ONT's live configuration with the stock `tcapi` tool:
 
 ```sh
-ssh admin@<ONT LAN address> sh -s < scripts/gn630v-tr069-values.sh
+ssh admin@<ONT LAN address> sh -s < scripts/gn630v-tr069-values-stock.sh
 ```
 
 On the tested unit it prints:
@@ -104,7 +106,23 @@ Where each value comes from, for reading them by hand (`/userfs/bin/tcapi get <n
 
 ### Skyworth GN630V running AlphaWRT
 
-The stock settings stay in flash. The `romfile` partition is the stock configuration as gzip XML (`gunzip < /dev/mtd<N>ro`, with `<N>` from `/proc/mtd`), with the same attribute names: `<Cwmp><Entry>` for the ACS, connection request and periodic inform, `<GPON><ONU>` for the serial, and `<Wan>` for the WAN connections. The OUI and ProductClass are in the production-line block of the `reservearea` partition, and the software version is the stock bank's firmware header.
+AlphaWRT never writes the stock partitions, so the stock settings are still in flash. [scripts/gn630v-tr069-values-alphawrt.uc](scripts/gn630v-tr069-values-alphawrt.uc) reads them with AlphaWRT's `ucode` and prints the same lines:
+
+```sh
+ssh root@<AlphaWRT address> ucode - < scripts/gn630v-tr069-values-alphawrt.uc
+```
+
+Where it reads each value:
+
+| Value | Source on AlphaWRT |
+|---|---|
+| ACS, connection request, periodic inform, serial, WAN connections | the `romfile` partition, the stock configuration as gzip XML: `<Cwmp><Entry>`, `<GPON><ONU>` and `<Wan>`, with the attribute names in the table above |
+| `oui`, `productClass` | the production-line block of the `reservearea` partition: 64-byte fields 0x80 and 0x40 bytes before the serial |
+| `swVersion` | the customer version in the stock bank's firmware header (offset 0x30) |
+| `tr069Mac` | the base MAC (`eth0`), which the stock TR-069 WAN used on the tested unit |
+| `manufacturer`, `hwVersion` | fixed `SKYWORTH` and `V1.0`: in the stock firmware they sit in its compressed root file system, which AlphaWRT cannot read |
+
+On the tested unit both scripts printed the same 17 values: the stock one from the running stock firmware, the AlphaWRT one from the same unit's partitions.
 
 ### Other ONTs
 
