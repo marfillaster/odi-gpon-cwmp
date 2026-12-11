@@ -1,0 +1,5 @@
+base/
+bin/
+dist/
+*.tar
+.DS_Store

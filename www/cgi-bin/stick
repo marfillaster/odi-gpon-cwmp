@@ -1,0 +1,8 @@
+#!/bin/sh
+# Live stick telemetry proxy for the dashboard (the stick sends no CORS headers).
+echo "Content-Type: application/json"
+echo "Cache-Control: no-store"
+echo
+# uhttpd passes no container env to CGI; entrypoint.sh writes the URL to /tmp/stick-url
+url=$(cat /tmp/stick-url 2>/dev/null)
+curl -s -m 5 "${url:-http://192.168.1.1:8080/}" || echo '{"error":"stick unreachable"}'

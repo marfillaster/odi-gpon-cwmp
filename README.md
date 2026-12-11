@@ -1,0 +1,180 @@
+# odi-gpon-cwmp
+
+Read-only TR-069 (CWMP) client and GPON telemetry dashboard in a small OpenWrt `arm64` container for RouterOS 7, built to pair with an ODI GPON SFP stick running [marfillaster/odi-gpon-fw-mod](https://github.com/marfillaster/odi-gpon-fw-mod).
+
+When you replace an ISP ONT (such as a Skyworth GN630V) with a GPON SFP stick, the ISP's subscriber app stops receiving optical power, transceiver temperature, and connected-device counts because nothing informs the ISP's ACS over the TR-069 VLAN. This container restores that reporting without handing remote control back to the ISP, and folds GPON optical history graphs into the same LAN dashboard.
+
+## What it does
+
+- **Read-only TR-098 CWMP client (`cwmpd` + `cwmpd-connreq`):**
+  - Informs the ISP's ACS with your stock ONT's identity (TR-098 `InternetGatewayDevice.` root, WAN counters, LAN hosts) using live optics and uptime from the stick's `:8080` telemetry JSON. Optics are reported under Skyworth's vendor object `X_SKYW_WANPONInterfaceConfig.*`, so other ISP/ONT combinations need that part of the data model in `src/cwmpd.uc` adapted.
+  - Reports **only while the stick reports PON state `O5`** (retries every 60 s otherwise), so swapping the fiber back to the stock ONT never causes two devices to inform with the same serial.
+  - Refuses all ISP-initiated changes: `SetParameterValues` gets fault `9003` with every parameter marked `9008` (non-writable); `Download`, `Upload`, `Reboot`, `FactoryReset`, `AddObject`, `DeleteObject`, `ScheduleInform` and the other transfer methods get `9001`.
+  - Passes ACS credentials to `curl` over stdin (`-K -`), never on disk or in `argv`, and redacts password-like parameters in `/tmp/cwmp/rpc.log`.
+  - Resolves the ACS hostname against the TR-069 VLAN's DHCP-provided DNS servers (many ISP ACS endpoints resolve to management-only IPs unreachable via public DNS).
+- **Combined LAN dashboard (`uhttpd` on port 80):**
+  - TR-069 status, last/next inform time, connection-request outcomes, active configuration (passwords omitted), and the last 300 lines of the redacted ACS RPC log.
+  - Live stick telemetry via `/cgi-bin/stick` and 24-hour / week / month / year GPON optical power and temperature graphs.
+  - Runs `gpontelemetry poll` (from [marfillaster/gpon-telemetry](https://github.com/marfillaster/gpon-telemetry)) every 5 minutes inside the container, writing 24 h raw samples plus 30 min / 2 h / daily rollups to `/data/gpon/`.
+- **Footprint:** ~18.6 MiB image tarball.
+
+Tested on a MikroTik RB5009 (RouterOS 7) with an ODI DFP-34X-2C2 stick on Converge (Philippines), reporting as the Skyworth GN630V that Converge supplies.
+
+## Architecture
+
+```text
+  ODI SFP stick (:8080 JSON) <── HTTP GET ── [ odi-gpon-cwmp container (192.168.88.12) ]
+                                                 ├── uhttpd :80      (LAN dashboard)
+  RouterOS (RB5009 / arm64)                      ├── gpontelemetry   (5 min poll -> /data/gpon/)
+   ├── br-mgmt (TR-069 VLAN, stock CPE MAC)      ├── cwmpd           (TR-069 client -> ACS)
+   │    ├── DHCP lease in routing table tr069    └── cwmpd-connreq   (:7547 Digest listener)
+   │    ├── srcnat masquerade 192.168.88.12 -> br-mgmt
+   │    ├── dstnat tcp/7547 on br-mgmt -> 192.168.88.12:7547
+   │    └── forward drop of all other new inbound traffic from br-mgmt
+   └── scheduler cwmp-state (1m) ── writes /data/state.txt (VLAN IP, DNS, WAN counters, DHCP leases)
+```
+
+Keep port 80 LAN-only: the dashboard serves `/tr069/rpc.log`, `/tr069/config.json`, and `/state.txt` (which lists LAN DHCP leases). Only the connection-request port (`7547`) is forwarded from the TR-069 VLAN.
+
+## Prerequisites
+
+1. **Modded ODI stick** serving read-only telemetry JSON on `:8080` ([marfillaster/odi-gpon-fw-mod](https://github.com/marfillaster/odi-gpon-fw-mod)), reachable from the router's LAN bridge (for example `http://192.168.1.1:8080/`).
+2. **RouterOS 7 (`arm64`)** with the `container` package enabled and external/USB storage (e.g. `usb1-part2`).
+3. **Stock ONT TR-069 parameters** extracted from your ISP ONT's config/romfile:
+   - TR-069 VLAN ID, CPE MAC address on that VLAN, and the management subnet covering the ACS and management DNS servers.
+   - ACS URL, ACS username/password, connection-request username/password/port/path, periodic inform interval.
+   - `DeviceId` fields (`Manufacturer`, `OUI`, `ProductClass`, `SerialNumber`, `HardwareVersion`, `SoftwareVersion`) and `CWMP_WANS` numbering.
+
+## Build
+
+Requires `docker`, `podman`, or macOS Apple `container` (auto-detected).
+
+```sh
+./build.sh
+```
+
+This fetches and SHA-256 verifies the pinned OpenWrt `25.12.6` (`armsr-armv8`) rootfs layer, tests and cross-builds `gpontelemetry` (`linux/arm64`) from `marfillaster/gpon-telemetry`, builds the `linux/arm64` image, and exports a RouterOS-importable Docker-archive tarball to `dist/odi-gpon-cwmp-v1.tar`.
+
+Options:
+
+| Flag | Purpose |
+|------|---------|
+| `--tag <tag>` | Image tag (default: `v1`). |
+| `--out-dir <dir>` | Output directory (default: `./dist`). |
+| `--gpon-telemetry <dir>` | Build `gpontelemetry` from a local checkout instead of cloning from GitHub. |
+| `--gpon-telemetry-ref <ref>` | Git branch/tag to clone from `gpon-telemetry` (default: `main`). |
+| `--upload <host:path>` | `scp` the tarball to the router right after building (e.g. `rb5009:usb1-part2/odi-gpon-cwmp-v1.tar`). |
+| `--runtime <name>` | Force `docker`, `podman`, or `container`. |
+
+## Install on RouterOS
+
+### 1. Upload the image tarball
+
+```sh
+scp dist/odi-gpon-cwmp-v1.tar router:usb1-part2/odi-gpon-cwmp-v1.tar
+```
+
+### 2. Edit `routeros/install.rsc`
+
+Copy [routeros/install.rsc](routeros/install.rsc) and fill in the configuration variables at the top:
+
+- Storage path, LAN bridge, static container IP (outside your LAN DHCP pool), gateway, DNS, and optional `.lan` hostname (`gpon.lan`).
+- Your SFP interface (`sfp-sfpplus1`), WAN VLAN interface and DHCP client name, and stick telemetry URL (`http://192.168.1.1:8080/`).
+- Your ISP TR-069 VLAN ID, stock CPE MAC, management ACS/DNS subnet, and non-secret `CWMP_*` parameters.
+
+`install.rsc` generalises a hand-built setup into one script and has not been imported end to end on a fresh router: read each step before importing. Review the firewall `place-before` anchor in step 3 of `install.rsc` (`defconf: drop all from WAN not DSTNATed`) and adjust if your firewall uses different rule comments. If your router already has a TR-069 VLAN interface or `br-mgmt` bridge, adapt step 1 rather than recreating them.
+
+Upload and import it:
+
+```sh
+scp routeros/install.rsc router:odi-gpon-cwmp-install.rsc
+ssh router '/import file-name=odi-gpon-cwmp-install.rsc'
+```
+
+### 3. Add the two password environment variables over SSH
+
+Passwords are kept out of `install.rsc`. Add them directly to `cwmp-envs` on the router:
+
+```routeros
+/container envs add list=cwmp-envs key=CWMP_ACS_PASSWORD value="<your-acs-password>"
+/container envs add list=cwmp-envs key=CWMP_CONNREQ_PASSWORD value="<your-connreq-password>"
+```
+
+### 4. Wait for extraction, run `cwmp-state`, and start the container
+
+```routeros
+/system script run cwmp-state
+/container print where name=odi-gpon-cwmp   # wait until stopped (not extracting)
+/container start [find name=odi-gpon-cwmp]
+```
+
+### 5. Verify
+
+Wait ~10–60 seconds (if the container starts before `veth-cwmp` finishes bridging, `cwmpd` retries after 60 s), then check:
+
+```sh
+# RouterOS container logs (unbuffered stderr)
+ssh router '/log print where topics~"container" and message~"cwmp"'
+
+# Dashboard and endpoints (replace with your container IP or gpon.lan)
+curl -s http://gpon.lan/tr069/status.json
+curl -s http://gpon.lan/cgi-bin/stick
+```
+
+Open `http://gpon.lan/` (or `http://<container-ip>/`) in a browser. `status.json` should show `"ok": true` with `"events": [ "1 BOOT" ]` and `config.json` should show the resolved `acs_ip`.
+
+### Migrating history from `gpon-telemetry`
+
+If you previously ran [marfillaster/gpon-telemetry](https://github.com/marfillaster/gpon-telemetry) (`gponserve`), copy `gpon.0.txt`, `gpon-week.0.txt`, `gpon-month.0.txt`, and `gpon-year.0.txt` into `<storageRoot>/cwmp/gpon/` before starting `odi-gpon-cwmp` so the graphs continue without a gap, then retire `gponserve` and its RouterOS scheduler/logging rule.
+
+## Environment variables
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `CWMP_ENABLED` | no | `1` | Set `0` to disable ACS reporting while keeping the dashboard and GPON history running. |
+| `CWMP_ACS_URL` | yes | — | ISP ACS endpoint URL. |
+| `CWMP_ACS_USERNAME` | yes | — | ACS HTTP Digest username. |
+| `CWMP_ACS_PASSWORD` | yes | — | ACS HTTP Digest password. |
+| `CWMP_CONNREQ_USERNAME` | yes | — | Connection-request HTTP Digest username (often the ONT serial). |
+| `CWMP_CONNREQ_PASSWORD` | yes | — | Connection-request HTTP Digest password. |
+| `CWMP_CONNREQ_PORT` | no | `7547` | Connection-request listen port. |
+| `CWMP_CONNREQ_PATH` | no | `/tr69` | Connection-request HTTP path. |
+| `CWMP_PERIODIC_ENABLE` | no | `1` | Enable periodic informs (`1`/`0`). |
+| `CWMP_PERIODIC_INTERVAL` | no | `3600` | Periodic inform interval in seconds. |
+| `CWMP_MANUFACTURER` | yes | — | Stock `DeviceId.Manufacturer`. |
+| `CWMP_OUI` | yes | — | Stock `DeviceId.OUI` (6 hex chars). |
+| `CWMP_PRODUCT_CLASS` | yes | — | Stock `DeviceId.ProductClass`. |
+| `CWMP_MODEL` | no | `CWMP_PRODUCT_CLASS` | `DeviceInfo.ModelName`. |
+| `CWMP_SERIAL` | yes | — | Stock `DeviceId.SerialNumber` and `X_SKYW_GPONSN`. |
+| `CWMP_HARDWARE_VERSION` | no | `""` | `DeviceInfo.HardwareVersion`. |
+| `CWMP_SOFTWARE_VERSION` | yes | — | `DeviceInfo.SoftwareVersion`. |
+| `CWMP_WANS` | yes | — | Comma-separated `<wanIdx>.<entryIdx>:<TR069\|INTERNET>:<R\|B>:<vid>:<ifIdx>` matching stock WAN numbering. |
+| `CWMP_STICK_URL` | no | `http://192.168.1.1:8080/` | Stick telemetry JSON URL. |
+| `CWMP_STATE_FILE` | no | `/data/state.txt` | Path to the RouterOS-written runtime state file. |
+| `GPON_JSON_URL` | no | `CWMP_STICK_URL` | Telemetry JSON URL passed to `gpontelemetry poll`. |
+
+## Upgrading
+
+RouterOS does not allow changing `file=` on an existing container. Build and upload a new tag (e.g. `./build.sh --tag v2`), then replace the container while keeping `cwmp-envs` and `cwmp-mounts` intact:
+
+```routeros
+/container stop [find name=odi-gpon-cwmp]
+:delay 5s
+/container remove [find name=odi-gpon-cwmp]
+/container add file=usb1-part2/odi-gpon-cwmp-v2.tar interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir=/usb1-part2/odi-gpon-cwmp hostname=cwmp dns=192.168.88.1 logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
+```
+
+Wait for extraction to finish, then `/container start [find name=odi-gpon-cwmp]`.
+
+## Uninstall
+
+Import [routeros/uninstall.rsc](routeros/uninstall.rsc). Persistent files under `<storageRoot>/cwmp/` are left on disk; delete them manually if you do not need the history.
+
+## Related repositories
+
+- [marfillaster/odi-gpon-fw-mod](https://github.com/marfillaster/odi-gpon-fw-mod) — ODI DFP-34X-2C2 firmware mod builder that provides the `:8080` telemetry JSON endpoint and upgraded Dropbear SSH.
+- [marfillaster/gpon-telemetry](https://github.com/marfillaster/gpon-telemetry) — Standalone GPON optical dashboard that also works against unmodified stock sticks via the Boa web UI.
+
+## License
+
+[MIT](LICENSE).
