@@ -16,11 +16,11 @@
 :local storageRoot    "usb1-part2"
 :local tarFile        "odi-gpon-cwmp-v1.tar"
 :local lanBridge      "bridge"
-:local containerCidr  "192.168.88.12/24"
-:local containerIp    "192.168.88.12"
+:local containerCidr  "192.168.88.5/24"
+:local containerIp    "192.168.88.5"
 :local gatewayIp      "192.168.88.1"
 :local dnsServer      "192.168.88.1"
-:local lanDnsName     "gpon.lan"
+:local lanDnsName     "cwmp.lan"
 
 # SFP & WAN interfaces on RouterOS
 :local sfpIface       "sfp-sfpplus1"

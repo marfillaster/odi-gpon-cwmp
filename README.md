@@ -27,13 +27,13 @@ Tested on a MikroTik RB5009 (RouterOS 7) with an ODI DFP-34X-2C2 stick on Conver
 ## Architecture
 
 ```text
-  ODI SFP stick (:8080 JSON) <── HTTP GET ── [ odi-gpon-cwmp container (192.168.88.12) ]
+  ODI SFP stick (:8080 JSON) <── HTTP GET ── [ odi-gpon-cwmp container (192.168.88.5) ]
                                                  ├── uhttpd :80      (LAN dashboard)
   RouterOS (RB5009 / arm64)                      ├── gpontelemetry   (5 min poll -> /data/gpon/)
    ├── br-mgmt (TR-069 VLAN, stock CPE MAC)      ├── cwmpd           (TR-069 client -> ACS)
    │    ├── DHCP lease in routing table tr069    └── cwmpd-connreq   (:7547 Digest listener)
-   │    ├── srcnat masquerade 192.168.88.12 -> br-mgmt
-   │    ├── dstnat tcp/7547 on br-mgmt -> 192.168.88.12:7547
+   │    ├── srcnat masquerade 192.168.88.5 -> br-mgmt
+   │    ├── dstnat tcp/7547 on br-mgmt -> 192.168.88.5:7547
    │    └── forward drop of all other new inbound traffic from br-mgmt
    └── scheduler cwmp-state (1m) ── writes /data/state.txt (VLAN IP, DNS, WAN counters, DHCP leases)
 ```
@@ -82,7 +82,7 @@ scp dist/odi-gpon-cwmp-v1.tar router:usb1-part2/odi-gpon-cwmp-v1.tar
 
 Copy [routeros/install.rsc](routeros/install.rsc) and fill in the configuration variables at the top:
 
-- Storage path, LAN bridge, static container IP (outside your LAN DHCP pool), gateway, DNS, and optional `.lan` hostname (`gpon.lan`).
+- Storage path, LAN bridge, static container IP (outside your LAN DHCP pool), gateway, DNS, and optional `.lan` hostname (`cwmp.lan`).
 - Your SFP interface (`sfp-sfpplus1`), WAN VLAN interface and DHCP client name, and stick telemetry URL (`http://192.168.1.1:8080/`).
 - Your ISP TR-069 VLAN ID, stock CPE MAC, management ACS/DNS subnet, and non-secret `CWMP_*` parameters.
 
@@ -120,12 +120,12 @@ Wait ~10–60 seconds (if the container starts before `veth-cwmp` finishes bridg
 # RouterOS container logs (unbuffered stderr)
 ssh router '/log print where topics~"container" and message~"cwmp"'
 
-# Dashboard and endpoints (replace with your container IP or gpon.lan)
-curl -s http://gpon.lan/tr069/status.json
-curl -s http://gpon.lan/cgi-bin/stick
+# Dashboard and endpoints (replace with your container IP or cwmp.lan)
+curl -s http://cwmp.lan/tr069/status.json
+curl -s http://cwmp.lan/cgi-bin/stick
 ```
 
-Open `http://gpon.lan/` (or `http://<container-ip>/`) in a browser. `status.json` should show `"ok": true` with `"events": [ "1 BOOT" ]` and `config.json` should show the resolved `acs_ip`.
+Open `http://cwmp.lan/` (or `http://<container-ip>/`) in a browser. `status.json` should show `"ok": true` with `"events": [ "1 BOOT" ]` and `config.json` should show the resolved `acs_ip`.
 
 ### Migrating history from `gpon-telemetry`
 
