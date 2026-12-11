@@ -4,6 +4,12 @@
 # in this file: add CWMP_ACS_PASSWORD and CWMP_CONNREQ_PASSWORD to cwmp-envs
 # over SSH after importing, then start the container.
 #
+# Idempotent: every object is looked up by name or comment and created only if
+# missing; existing ones are updated to the values below. Re-import after
+# changing a value to apply it. An existing container is left as it is (see
+# "Upgrading" in the README), and container env changes apply on the next
+# container restart.
+#
 # Assumes:
 #   - Your GPON SFP stick is in $sfpIface (e.g. sfp-sfpplus1) and its telemetry
 #     JSON endpoint (marfillaster/odi-gpon-fw-mod) is reachable at $stickUrl.
@@ -54,37 +60,100 @@
 :local wansSpec       "1.1:TR069:R:100:1,2.1:INTERNET:R:10:2"
 # ------------------------------------------------------------------------------
 
+:if ([:typeof [:find ($acsUser . $connreqUser . $serialNumber) "REPLACE_WITH"]] = "num") do={
+  :error "install.rsc: replace the REPLACE_WITH_* placeholders before importing"
+}
+
 # 1. TR-069 VLAN terminated by RouterOS in its own routing table (tr069)
-/interface vlan add name=tr069-vlan interface=$sfpIface vlan-id=$tr069VlanId comment="ISP TR-069 VLAN"
-/interface bridge add name=br-mgmt auto-mac=no admin-mac=$tr069Mac comment="TR-069 VLAN bridge (stock CPE MAC)"
-/interface bridge port add bridge=br-mgmt interface=tr069-vlan
-/routing table add name=tr069 fib comment="TR-069 VLAN default route"
-/ip dhcp-client add name=tr069-client interface=br-mgmt use-peer-dns=no use-peer-ntp=no add-default-route=yes default-route-tables=tr069 comment="TR-069 VLAN lease (default only in table tr069)"
-/routing rule add dst-address=$acsSubnet action=lookup-only-in-table table=tr069 comment="ISP ACS and management DNS via TR-069 VLAN"
+:if ([:len [/interface vlan find name=tr069-vlan]] = 0) do={
+  /interface vlan add name=tr069-vlan interface=$sfpIface vlan-id=$tr069VlanId comment="ISP TR-069 VLAN"
+} else={
+  /interface vlan set [find name=tr069-vlan] interface=$sfpIface vlan-id=$tr069VlanId
+}
+:if ([:len [/interface bridge find name=br-mgmt]] = 0) do={
+  /interface bridge add name=br-mgmt auto-mac=no admin-mac=$tr069Mac comment="TR-069 VLAN bridge (stock CPE MAC)"
+} else={
+  /interface bridge set [find name=br-mgmt] auto-mac=no admin-mac=$tr069Mac
+}
+:if ([:len [/interface bridge port find interface=tr069-vlan]] = 0) do={
+  /interface bridge port add bridge=br-mgmt interface=tr069-vlan
+} else={
+  /interface bridge port set [find interface=tr069-vlan] bridge=br-mgmt
+}
+:if ([:len [/routing table find name=tr069]] = 0) do={
+  /routing table add name=tr069 fib comment="TR-069 VLAN default route"
+}
+:if ([:len [/ip dhcp-client find name=tr069-client]] = 0) do={
+  /ip dhcp-client add name=tr069-client interface=br-mgmt use-peer-dns=no use-peer-ntp=no add-default-route=yes default-route-tables=tr069 comment="TR-069 VLAN lease (default only in table tr069)"
+} else={
+  /ip dhcp-client set [find name=tr069-client] interface=br-mgmt use-peer-dns=no use-peer-ntp=no add-default-route=yes default-route-tables=tr069
+}
+:if ([:len [/routing rule find comment="ISP ACS and management DNS via TR-069 VLAN"]] = 0) do={
+  /routing rule add dst-address=$acsSubnet action=lookup-only-in-table table=tr069 comment="ISP ACS and management DNS via TR-069 VLAN"
+} else={
+  /routing rule set [find comment="ISP ACS and management DNS via TR-069 VLAN"] dst-address=$acsSubnet action=lookup-only-in-table table=tr069
+}
 
 # 2. Container veth on the LAN bridge (static IP) + optional .lan DNS name
-/interface veth add name=veth-cwmp address=$containerCidr gateway=$gatewayIp comment="TR-069 client and GPON dashboard container"
-/interface bridge port add bridge=$lanBridge interface=veth-cwmp
-:if ([:len $lanDnsName] > 0) do={
-  /ip dns static add name=$lanDnsName type=A address=$containerIp comment="TR-069 client and GPON dashboard (odi-gpon-cwmp)"
+:if ([:len [/interface veth find name=veth-cwmp]] = 0) do={
+  /interface veth add name=veth-cwmp address=$containerCidr gateway=$gatewayIp comment="TR-069 client and GPON dashboard container"
+} else={
+  /interface veth set [find name=veth-cwmp] address=$containerCidr gateway=$gatewayIp
+}
+:if ([:len [/interface bridge port find interface=veth-cwmp]] = 0) do={
+  /interface bridge port add bridge=$lanBridge interface=veth-cwmp
+} else={
+  /interface bridge port set [find interface=veth-cwmp] bridge=$lanBridge
+}
+:local dnsComment "TR-069 client and GPON dashboard (odi-gpon-cwmp)"
+:if ([:len $lanDnsName] = 0) do={
+  /ip dns static remove [find comment=$dnsComment]
+} else={
+  :if ([:len [/ip dns static find comment=$dnsComment]] = 0) do={
+    /ip dns static add name=$lanDnsName type=A address=$containerIp comment=$dnsComment
+  } else={
+    /ip dns static set [find comment=$dnsComment] name=$lanDnsName address=$containerIp
+  }
 }
 
 # 3. NAT & firewall for TR-069 VLAN
 #    - Outbound container traffic to the ACS subnet masquerades as the VLAN lease
 #    - Inbound ACS connection requests on tcp/$connreqPort forward to the container
 #    - All other new inbound traffic from br-mgmt is dropped
-/ip firewall nat add chain=srcnat src-address=$containerIp out-interface=br-mgmt action=masquerade comment="cwmp container -> ACS via TR-069 VLAN"
-/ip firewall nat add chain=dstnat in-interface=br-mgmt protocol=tcp dst-port=$connreqPort action=dst-nat to-addresses=$containerIp to-ports=$connreqPort comment="TR-069 connection requests -> cwmp container"
-/ip firewall filter add chain=forward in-interface=br-mgmt connection-state=new connection-nat-state=!dstnat action=drop comment="TR-069 VLAN: nothing in except forwarded connection requests" place-before=[find comment="defconf: drop all from WAN not DSTNATed"]
+:if ([:len [/ip firewall nat find comment="cwmp container -> ACS via TR-069 VLAN"]] = 0) do={
+  /ip firewall nat add chain=srcnat src-address=$containerIp out-interface=br-mgmt action=masquerade comment="cwmp container -> ACS via TR-069 VLAN"
+} else={
+  /ip firewall nat set [find comment="cwmp container -> ACS via TR-069 VLAN"] src-address=$containerIp out-interface=br-mgmt
+}
+:if ([:len [/ip firewall nat find comment="TR-069 connection requests -> cwmp container"]] = 0) do={
+  /ip firewall nat add chain=dstnat in-interface=br-mgmt protocol=tcp dst-port=$connreqPort action=dst-nat to-addresses=$containerIp to-ports=$connreqPort comment="TR-069 connection requests -> cwmp container"
+} else={
+  /ip firewall nat set [find comment="TR-069 connection requests -> cwmp container"] in-interface=br-mgmt dst-port=$connreqPort to-addresses=$containerIp to-ports=$connreqPort
+}
+# Placed before the defconf "drop all from WAN not DSTNATed" rule when that
+# rule exists; otherwise appended (move it above your own WAN drop rules).
+:if ([:len [/ip firewall filter find comment="TR-069 VLAN: nothing in except forwarded connection requests"]] = 0) do={
+  :local anchor [/ip firewall filter find comment="defconf: drop all from WAN not DSTNATed"]
+  :if ([:len $anchor] > 0) do={
+    /ip firewall filter add chain=forward in-interface=br-mgmt connection-state=new connection-nat-state=!dstnat action=drop comment="TR-069 VLAN: nothing in except forwarded connection requests" place-before=[:pick $anchor 0]
+  } else={
+    /ip firewall filter add chain=forward in-interface=br-mgmt connection-state=new connection-nat-state=!dstnat action=drop comment="TR-069 VLAN: nothing in except forwarded connection requests"
+    :put "odi-gpon-cwmp: defconf WAN drop rule not found; the TR-069 VLAN drop rule was appended to the filter table: move it above your WAN accept rules"
+  }
+}
 
 # 4. Persistent data directory & mount (/data -> state.txt + gpon/ history)
-/file add name="$storageRoot/cwmp" type=directory
-/file add name="$storageRoot/cwmp/gpon" type=directory
-/file add name="$storageRoot/cwmp/state.txt" contents=""
-/container mounts add list=cwmp-mounts src="/$storageRoot/cwmp" dst=/data
+:if ([:len [/file find name="$storageRoot/cwmp"]] = 0) do={ /file add name="$storageRoot/cwmp" type=directory }
+:if ([:len [/file find name="$storageRoot/cwmp/gpon"]] = 0) do={ /file add name="$storageRoot/cwmp/gpon" type=directory }
+:if ([:len [/file find name="$storageRoot/cwmp/state.txt"]] = 0) do={ /file add name="$storageRoot/cwmp/state.txt" contents="" }
+:if ([:len [/container mounts find list=cwmp-mounts dst="/data"]] = 0) do={
+  /container mounts add list=cwmp-mounts src="/$storageRoot/cwmp" dst=/data
+} else={
+  /container mounts set [find list=cwmp-mounts dst="/data"] src="/$storageRoot/cwmp"
+}
 
 # 5. Minute-by-minute runtime state writer for cwmpd
-/system script add name=cwmp-state policy=read,write,test source=( \
+:local stateSrc ( \
   ":local o \"\"\n" . \
   ":local c [/ip dhcp-client find where name=\"tr069-client\"]\n" . \
   ":if ([:len \$c] > 0 && [/ip dhcp-client get \$c status] = \"bound\") do={\n" . \
@@ -106,24 +175,43 @@
   "}\n" . \
   "/file set [find where name=\"$storageRoot/cwmp/state.txt\"] contents=\$o\n" \
 )
-/system scheduler add name=cwmp-state interval=1m start-time=startup on-event=cwmp-state policy=read,write,test comment="state file for the cwmp container"
+:if ([:len [/system script find name=cwmp-state]] = 0) do={
+  /system script add name=cwmp-state policy=read,write,test source=$stateSrc
+} else={
+  /system script set [find name=cwmp-state] policy=read,write,test source=$stateSrc
+}
+:if ([:len [/system scheduler find name=cwmp-state]] = 0) do={
+  /system scheduler add name=cwmp-state interval=1m start-time=startup on-event=cwmp-state policy=read,write,test comment="state file for the cwmp container"
+}
 
-# 6. Container environment list (non-secret values)
-/container envs add list=cwmp-envs key=CWMP_ACS_URL value=$acsUrl
-/container envs add list=cwmp-envs key=CWMP_ACS_USERNAME value=$acsUser
-/container envs add list=cwmp-envs key=CWMP_CONNREQ_USERNAME value=$connreqUser
-/container envs add list=cwmp-envs key=CWMP_CONNREQ_PORT value=$connreqPort
-/container envs add list=cwmp-envs key=CWMP_CONNREQ_PATH value=$connreqPath
-/container envs add list=cwmp-envs key=CWMP_PERIODIC_INTERVAL value=$periodicSec
-/container envs add list=cwmp-envs key=CWMP_MANUFACTURER value=$manufacturer
-/container envs add list=cwmp-envs key=CWMP_OUI value=$oui
-/container envs add list=cwmp-envs key=CWMP_PRODUCT_CLASS value=$productClass
-/container envs add list=cwmp-envs key=CWMP_SERIAL value=$serialNumber
-/container envs add list=cwmp-envs key=CWMP_HARDWARE_VERSION value=$hwVersion
-/container envs add list=cwmp-envs key=CWMP_SOFTWARE_VERSION value=$swVersion
-/container envs add list=cwmp-envs key=CWMP_WANS value=$wansSpec
-/container envs add list=cwmp-envs key=CWMP_STICK_URL value=$stickUrl
-/container envs add list=cwmp-envs key=CWMP_STATE_FILE value="/data/state.txt"
+# 6. Container environment list (non-secret values; passwords are added by hand)
+:local envs { \
+  "CWMP_ACS_URL"=$acsUrl; "CWMP_ACS_USERNAME"=$acsUser; \
+  "CWMP_CONNREQ_USERNAME"=$connreqUser; "CWMP_CONNREQ_PORT"=$connreqPort; "CWMP_CONNREQ_PATH"=$connreqPath; \
+  "CWMP_PERIODIC_INTERVAL"=$periodicSec; \
+  "CWMP_MANUFACTURER"=$manufacturer; "CWMP_OUI"=$oui; "CWMP_PRODUCT_CLASS"=$productClass; \
+  "CWMP_SERIAL"=$serialNumber; "CWMP_HARDWARE_VERSION"=$hwVersion; "CWMP_SOFTWARE_VERSION"=$swVersion; \
+  "CWMP_WANS"=$wansSpec; "CWMP_STICK_URL"=$stickUrl; "CWMP_STATE_FILE"="/data/state.txt" \
+}
+:foreach k,v in=$envs do={
+  :local e [/container envs find where list=cwmp-envs key=$k]
+  :if ([:len $e] = 0) do={
+    /container envs add list=cwmp-envs key=$k value=$v
+  } else={
+    /container envs set $e value=$v
+  }
+}
 
-# 7. Create the container (do NOT start until you add the two password envs!)
-/container add file="$storageRoot/$tarFile" interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir="/$storageRoot/odi-gpon-cwmp" hostname=cwmp dns=$dnsServer logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
+# 7. Create the container if it does not exist (start it only after adding the
+#    two password envs)
+:if ([:len [/container find name=odi-gpon-cwmp]] = 0) do={
+  /container add file="$storageRoot/$tarFile" interface=veth-cwmp envlists=cwmp-envs mountlists=cwmp-mounts root-dir="/$storageRoot/odi-gpon-cwmp" hostname=cwmp dns=$dnsServer logging=yes start-on-boot=yes name=odi-gpon-cwmp comment="TR-069 client and GPON dashboard"
+  :put "odi-gpon-cwmp: container added; it extracts in the background"
+} else={
+  :put "odi-gpon-cwmp: container already exists, left unchanged (restart it to apply env changes)"
+}
+:foreach k in={"CWMP_ACS_PASSWORD"; "CWMP_CONNREQ_PASSWORD"} do={
+  :if ([:len [/container envs find where list=cwmp-envs key=$k]] = 0) do={
+    :put "odi-gpon-cwmp: add $k to cwmp-envs before starting the container"
+  }
+}

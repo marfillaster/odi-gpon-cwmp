@@ -86,7 +86,9 @@ Copy [routeros/install.rsc](routeros/install.rsc) and fill in the configuration 
 - Your SFP interface (`sfp-sfpplus1`), WAN VLAN interface and DHCP client name, and stick telemetry URL (`http://192.168.1.1:8080/`).
 - Your ISP TR-069 VLAN ID, stock CPE MAC, management ACS/DNS subnet, and non-secret `CWMP_*` parameters.
 
-`install.rsc` generalises a hand-built setup into one script and has not been imported end to end on a fresh router: read each step before importing. Review the firewall `place-before` anchor in step 3 of `install.rsc` (`defconf: drop all from WAN not DSTNATed`) and adjust if your firewall uses different rule comments. If your router already has a TR-069 VLAN interface or `br-mgmt` bridge, adapt step 1 rather than recreating them.
+The script refuses to run while any `REPLACE_WITH_*` placeholder is left. It is idempotent: it looks up each object by name or comment, creates it only if missing, and otherwise updates it to the configured values. To change a setting later, edit the variable and import the script again. It leaves an existing container unchanged (see [Upgrading](#upgrading)), and env changes apply when the container next restarts.
+
+Every RouterOS command in both scripts passes `/import dry-run` on RouterOS 7.25, but the scripts have not been imported end to end on a fresh router, so read each step before importing. The TR-069 VLAN drop rule goes before the defconf `drop all from WAN not DSTNATed` rule. If your firewall has no such rule, the script appends it and prints a reminder to move it. If your router already has a TR-069 VLAN interface or bridge under other names, adapt step 1 rather than creating a second one.
 
 Upload and import it:
 
@@ -172,7 +174,7 @@ Wait for extraction to finish, then `/container start [find name=odi-gpon-cwmp]`
 
 ## Uninstall
 
-Import [routeros/uninstall.rsc](routeros/uninstall.rsc). Persistent files under `<storageRoot>/cwmp/` are left on disk; delete them manually if you do not need the history.
+Import [routeros/uninstall.rsc](routeros/uninstall.rsc). It skips anything already removed, so it is safe to run again. Persistent files under `<storageRoot>/cwmp/` are left on disk; delete them manually if you do not need the history.
 
 ## Related repositories
 
